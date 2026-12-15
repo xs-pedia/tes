@@ -1,4 +1,7 @@
-const UPSTREAM = 'https://xs-pedia.my.id/h2h/deposit';
+// Proxy ke XS-PEDIA Pay (https://xspedia.vercel.app). Tidak memakai API key maupun parameter metode.
+// Ganti alamat gateway lewat environment variable XSPEDIA_BASE_URL kalau domainnya berbeda.
+const BASE = (process.env.XSPEDIA_BASE_URL || 'https://xspedia.vercel.app').replace(/\/+$/, '');
+const UPSTREAM = `${BASE}/h2h/deposit`;
 
 module.exports = async function handler(req, res) {
   // CORS is only needed if you call this API from another domain.
@@ -11,15 +14,7 @@ module.exports = async function handler(req, res) {
     return res.status(405).json({ success: false, message: 'Method not allowed' });
   }
 
-  const apiKey = process.env.XSPEDIA_APIKEY;
-  if (!apiKey) {
-    return res.status(500).json({
-      success: false,
-      message: 'Server belum dikonfigurasi. Tambahkan environment variable XSPEDIA_APIKEY di Vercel.'
-    });
-  }
-
-  const { action, nominal, metode, id } = req.query || {};
+  const { action, nominal, id } = req.query || {};
   const allowed = ['create', 'status', 'cancel'];
 
   if (!allowed.includes(action)) {
@@ -29,11 +24,10 @@ module.exports = async function handler(req, res) {
   const params = new URLSearchParams();
   if (action === 'create') {
     const amount = Number(nominal);
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (!Number.isFinite(amount) || amount < 1) {
       return res.status(400).json({ success: false, message: 'Nominal tidak valid.' });
     }
     params.set('nominal', String(Math.round(amount)));
-    params.set('metode', metode || 'QRISFAST');
   } else {
     if (!id || typeof id !== 'string') {
       return res.status(400).json({ success: false, message: 'ID transaksi wajib diisi.' });
@@ -45,10 +39,8 @@ module.exports = async function handler(req, res) {
     const upstreamUrl = `${UPSTREAM}/${action}?${params.toString()}`;
     const response = await fetch(upstreamUrl, {
       method: 'GET',
-      headers: {
-        'X-APIKEY': apiKey,
-        'Accept': 'application/json'
-      }
+      headers: { 'Accept': 'application/json' },
+      signal: AbortSignal.timeout(20000)
     });
 
     const text = await response.text();
