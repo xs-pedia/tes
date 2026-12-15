@@ -55,7 +55,7 @@
     .amount{font-size:34px;font-weight:1000;margin:13px 0 4px;display:none}
     .meta{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%;max-width:390px;margin-top:16px}
     .meta div{border:3px solid var(--ink);border-radius:14px;padding:10px;background:#fff;text-align:left}
-    .meta span{display:block;font-size:11px;font-weight:800;opacity:.6;text-transform:uppercase}.meta b{font-size:15px}
+    .meta b{overflow-wrap:anywhere}.meta span{display:block;font-size:11px;font-weight:800;opacity:.6;text-transform:uppercase}.meta b{font-size:15px}
     .actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%;max-width:390px;margin-top:13px;display:none}
     .actions button{margin:0}
     .ok{color:#08763d}.wait{color:#985400}.cancelled{color:#a52222}
@@ -68,7 +68,7 @@
 <body>
   <main class="wrap">
     <header class="top">
-      <div class="badge">⚡ TOP UP • QRIS FAST</div>
+      <div class="badge">⚡ TOP UP • QRIS</div>
       <h1>Bayar. Scan. Beres! 💥</h1>
       <p class="subtitle">Masukkan nominal, buat QRIS, lalu scan menggunakan aplikasi pembayaran kamu.</p>
     </header>
@@ -84,7 +84,7 @@
         <button id="createBtn" class="primary">🚀 Buat QRIS</button>
         <div id="statusBox" class="status"></div>
         <div id="loader" class="loader"></div>
-        <div class="mini">Metode otomatis: <b>QRISFAST</b></div>
+        <div class="mini">Status dicek otomatis tiap 4 detik. QRIS berlaku beberapa menit.</div>
       </div>
 
       <div class="card qrbox">
@@ -95,8 +95,8 @@
         <div class="meta" id="metaBox" style="display:none">
           <div><span>ID Transaksi</span><b id="trxId">-</b></div>
           <div><span>Status</span><b id="trxStatus">pending</b></div>
-          <div><span>Fee</span><b id="fee">-</b></div>
-          <div><span>Diterima</span><b id="getBalance">-</b></div>
+          <div><span>Batas Bayar</span><b id="expiresIn">-</b></div>
+          <div><span>Reff ID</span><b id="reffId" style="word-break:break-all;font-size:12px">-</b></div>
         </div>
         <div class="actions" id="actions">
           <button id="checkBtn" class="secondary">🔄 Cek Status</button>
@@ -127,6 +127,8 @@
   const actions = document.getElementById('actions');
 
   let currentTrxId = null;
+  let currentStatus = 'pending';
+  let expiresAt = null;
   let pollTimer = null;
 
   function rupiah(n){
@@ -173,9 +175,11 @@
     amountText.textContent = rupiah(d.nominal);
     amountText.style.display='block';
     document.getElementById('trxId').textContent = currentTrxId || '-';
-    document.getElementById('trxStatus').textContent = d.status || '-';
-    document.getElementById('fee').textContent = d.fee != null ? rupiah(d.fee) : '-';
-    document.getElementById('getBalance').textContent = d.get_balance != null ? rupiah(d.get_balance) : '-';
+    currentStatus = d.status || 'pending';
+    expiresAt = d.expires_at ? Date.parse(d.expires_at) : null;
+    document.getElementById('trxStatus').textContent = currentStatus;
+    document.getElementById('reffId').textContent = d.reff_id || '-';
+    tickExpiry();
     metaBox.style.display='grid';
     actions.style.display='grid';
     showStatus('⏳ Menunggu pembayaran...', 'wait');
@@ -191,6 +195,11 @@
 
     if(pollTimer) clearInterval(pollTimer);
     currentTrxId = null;
+    currentStatus = 'pending';
+    expiresAt = null;
+    cancelBtn.disabled = false;
+    checkBtn.disabled = false;
+    qrImage.style.opacity = '1';
     qrImage.style.display='none';
     emptyText.style.display='block';
     amountText.style.display='none';
@@ -200,7 +209,7 @@
     setLoading(true);
 
     try{
-      const result = await api('create', { nominal:String(Math.round(nominal)), metode:'QRISFAST' });
+      const result = await api('create', { nominal:String(Math.round(nominal)) });
       if(!result.success) throw new Error(result.message || 'Gagal membuat transaksi.');
       renderTransaction(result);
       startPolling();
@@ -217,19 +226,22 @@
       const result = await api('status', {id:currentTrxId});
       if(!result.success) throw new Error(result.message || 'Gagal mengecek status.');
       const d = result.data || {};
-      document.getElementById('trxStatus').textContent = d.status || '-';
-      document.getElementById('fee').textContent = d.fee != null ? rupiah(d.fee) : '-';
-      document.getElementById('getBalance').textContent = d.get_balance != null ? rupiah(d.get_balance) : '-';
+      currentStatus = d.status || '-';
+      document.getElementById('trxStatus').textContent = currentStatus;
 
-      if(d.status === 'success'){
-        showStatus('✅ Pembayaran berhasil! Saldo sudah diterima.', 'ok');
+      if(d.status === 'paid'){
+        showStatus('✅ Pembayaran berhasil!', 'ok');
         if(pollTimer) clearInterval(pollTimer);
-        checkBtn.disabled = false;
         cancelBtn.disabled = true;
-      }else if(d.status === 'cancelled' || d.status === 'CANCELLED'){
+      }else if(d.status === 'cancelled'){
         showStatus('✖ Transaksi dibatalkan.', 'cancelled');
         if(pollTimer) clearInterval(pollTimer);
         cancelBtn.disabled = true;
+      }else if(d.status === 'expired'){
+        showStatus('⌛ QRIS kedaluwarsa. Silakan buat QRIS baru.', 'cancelled');
+        if(pollTimer) clearInterval(pollTimer);
+        cancelBtn.disabled = true;
+        qrImage.style.opacity = '.3';
       }else if(!silent){
         showStatus('⏳ Pembayaran masih menunggu...', 'wait');
       }
@@ -249,15 +261,26 @@
     cancelBtn.disabled=true;
     try{
       const result = await api('cancel', {id:currentTrxId});
-      if(result.status !== 'success') throw new Error(result.message || 'Gagal membatalkan transaksi.');
+      if(!result.success) throw new Error(result.message || 'Gagal membatalkan transaksi.');
       if(pollTimer) clearInterval(pollTimer);
-      document.getElementById('trxStatus').textContent = result.data?.new_status || 'CANCELLED';
-      showStatus('✖ Transaksi berhasil dibatalkan.', 'cancelled');
+      currentStatus = result.data?.status || 'cancelled';
+      document.getElementById('trxStatus').textContent = currentStatus;
+      showStatus(currentStatus === 'cancelled' ? '✖ Transaksi berhasil dibatalkan.' : 'Status transaksi: ' + currentStatus, 'cancelled');
     }catch(err){
       cancelBtn.disabled=false;
       showStatus('❌ ' + err.message, 'cancelled');
     }
   }
+
+  // Hitung mundur batas bayar
+  function tickExpiry(){
+    const el = document.getElementById('expiresIn');
+    if(!expiresAt){ el.textContent = '-'; return; }
+    if(currentStatus !== 'pending'){ el.textContent = '-'; return; }
+    const left = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000));
+    el.textContent = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
+  }
+  setInterval(tickExpiry, 1000);
 
   createBtn.addEventListener('click', createDeposit);
   checkBtn.addEventListener('click', () => checkStatus(false));
